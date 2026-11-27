@@ -1,0 +1,34 @@
+# 毎晩、株価を取ってきて data/prices.csv を更新する設定
+name: 毎晩の株価取得
+
+on:
+  schedule:
+    - cron: "0 15 * * 1-5"   # 日本時間 平日（月〜金）の深夜0時ごろ（GitHubの都合で数十分遅れることあり）
+  workflow_dispatch:          # Actions画面の「Run workflow」ボタンで手動でも動かせる
+
+permissions:
+  contents: write             # 結果のCSVをリポジトリに保存するために必要
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 必要な部品を入れる
+        run: pip install -r requirements.txt
+
+      - name: 株価を取る
+        run: python fetch_prices.py
+
+      - name: 結果を保存（コミット）
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/
+          git diff --cached --quiet || git commit -m "株価更新 $(TZ=Asia/Tokyo date '+%Y-%m-%d')"
+          git push
