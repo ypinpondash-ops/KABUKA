@@ -3,7 +3,7 @@ name: 毎晩の株価取得
 
 on:
   schedule:
-    - cron: "0 15 * * 1-5"   # 日本時間 平日（月〜金）の深夜0時ごろ（GitHubの都合で数十分遅れることあり）
+    - cron: "0 9 * * 1-5"    # 日本時間 平日（月〜金）の夕方18時ごろ＝その日の終値（GitHubの都合で数十分遅れることあり）
   workflow_dispatch:          # Actions画面の「Run workflow」ボタンで手動でも動かせる
 
 permissions:
