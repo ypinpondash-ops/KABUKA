@@ -22,9 +22,11 @@ HISTORY_CSV = os.path.join(DATA_DIR, "history.csv")
 SPLITS_CSV = os.path.join(DATA_DIR, "splits.csv")
 SPLITS_SINCE_YEAR = 2015
 
-COLUMNS = ["取得日", "株価日付", "銘柄コード", "銘柄名", "終値", "前日比%", "年間配当", "配当利回り%", "RSI14", "状態"]
-# history.csv は前からの列のまま（途中で列が増えると表がずれるため、銘柄名は入れない）
-HISTORY_COLUMNS = [c for c in COLUMNS if c != "銘柄名"]
+COLUMNS = ["取得日", "株価日付", "銘柄コード", "銘柄名", "終値", "前日比%", "年間配当", "配当利回り%", "連続非減配", "RSI14", "状態"]
+# history.csv は前からの列のまま（途中で列が増えると表がずれるため、銘柄名・連続非減配は入れない）
+HISTORY_COLUMNS = [c for c in COLUMNS if c not in ("銘柄名", "連続非減配")]
+# 連続非減配：前の年と比べて「同じか多い」が何年続いているか。この割合までの減りは計算の誤差として同じ扱い
+NON_CUT_TOLERANCE = 0.001
 
 # 日本取引所グループ（JPX）が毎月出している「東証上場銘柄一覧」。日本語の銘柄名をここから取る
 JPX_LIST_URL = "https://www.jpx.co.jp/markets/statistics-equities/misc/tvdivq0000001vg2-att/data_j.xlsx"
@@ -83,20 +85,51 @@ def rsi_wilder(close: pd.Series, period: int = 14):
     return round(100 - 100 / (1 + g / l), 1)
 
 
-def dividend_and_splits(ticker: str):
-    """過去1年の配当合計（1株あたり。取れなければ None）と、株式分割の一覧 [(日付, 倍率), ...]。
+def non_cut_years(divs: pd.Series, this_year: int):
+    """連続非減配の年数。配当（権利落ち日の暦年ごとの合計）が前の年と同じか多い年が、
+    去年からさかのぼって何年続いているか。今年はまだ配当が出そろっていないので数えない。
+    記録の始まりまで続いていたら「○年以上」（それより前は yfinance に記録がない）。
+    配当の記録がなければ ""。"""
+    divs = divs[divs > 0]
+    if divs.empty:
+        return ""
+    by_year = divs.groupby(divs.index.year).sum()
+    count = divs.groupby(divs.index.year).count()
+    first = int(by_year.index.min())  # 記録が始まった年（途中からの記録かもしれないので比べる相手にしない）
+    last = this_year - 1
+    if last - 1 <= first:  # 比べられる年がない
+        return ""
+    years = 0
+    y = last
+    while y - 1 > first:
+        now_, prev = float(by_year.get(y, 0.0)), float(by_year.get(y - 1, 0.0))
+        n_now, n_prev = int(count.get(y, 0)), int(count.get(y - 1, 0))
+        if now_ > 0 and prev > 0 and n_now != n_prev:
+            # 決算月の変更や権利落ち日のずれで、その年だけ配当の回数が違うときは 1回あたりで比べる
+            now_, prev = now_ / n_now, prev / n_prev
+        if now_ <= 0 or prev <= 0 or now_ < prev * (1 - NON_CUT_TOLERANCE):
+            return years
+        years += 1
+        y -= 1
+    return f"{years}年以上"
+
+
+def dividend_and_splits(ticker: str, this_year: int):
+    """過去1年の配当合計（1株あたり。取れなければ None）、連続非減配の年数、株式分割の一覧 [(日付, 倍率), ...]。
     配当と分割は同じ「actions」から1回で取る（相手のサーバーへの問い合わせを増やさない）。"""
     try:
         act = yf.Ticker(ticker).actions
     except Exception:
-        return None, []
+        return None, "", []
     if act is None or act.empty:
-        return 0.0, []
+        return 0.0, "", []
     div = None
+    streak = ""
     if "Dividends" in act.columns:
         divs = act["Dividends"]
         since = pd.Timestamp.now(tz=act.index.tz) - pd.Timedelta(days=365)
         div = round(float(divs[(divs.index >= since) & (divs > 0)].sum()), 2)
+        streak = non_cut_years(divs, this_year)
     else:
         div = 0.0
     splits = []
@@ -105,7 +138,7 @@ def dividend_and_splits(ticker: str):
         for d, ratio in s[s > 0].items():
             if d.year >= SPLITS_SINCE_YEAR:
                 splits.append((d.strftime("%Y-%m-%d"), round(float(ratio), 6)))
-    return div, splits
+    return div, streak, splits
 
 
 def main():
@@ -136,7 +169,8 @@ def main():
                 prev = float(close.iloc[-2])
                 row["前日比%"] = round((last - prev) / prev * 100, 2)
             row["RSI14"] = rsi_wilder(close)
-            div, splits = dividend_and_splits(t)
+            div, streak, splits = dividend_and_splits(t, datetime.now(JST).year)
+            row["連続非減配"] = streak
             for d, ratio in splits:
                 split_rows.append({"銘柄コード": t, "分割日": d, "倍率": ratio})
             time.sleep(0.3)  # 相手のサーバーに負担をかけないよう少し待つ
